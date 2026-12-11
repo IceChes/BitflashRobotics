@@ -5,31 +5,11 @@
 #include "config.h"
 #include "functions.h"
 
-//timers
-unsigned long timer;
-unsigned long last_timer;
-unsigned long last_packet;
-unsigned long last_heartbeat;
-unsigned long last_motor_1_active;
-unsigned long last_motor_2_active;
-
-//settings
-int curve_exponent;
-int motor_1_maximum_speed;
-int motor_2_maximum_speed;
-bool brake_enabled;
-unsigned int brake_timeout;
-bool failsafe_brake;
-
-//motor controls
-bool motor_1_active;
-bool motor_2_active;
 MotorControls m1;
 MotorControls m2;
 
 //inbound datastream controls
-
-DataStream host(FIREFLY_DEVICE_ADDRESS);
+DataStream host(FIREFLY_DEVICE_ADDRESS, IMPULSE_DEVICE_ADDRESS);
 PacketData d;
 uint8_t packet_code;
 
@@ -40,104 +20,121 @@ CRC8 crc;
 
 void setup() {
 
-  assign(IMPULSE_DEVICE_ADDRESS, IMPULSE_EXPECTED_COMMAND_MAXIMUM);
 
   Serial.begin(115200);
   Serial.setTimeout(50);
 
   //reset everything to default values
-  timer = 0;
-  last_timer = 0;
-  curve_exponent = 1;
-  brake_timeout = 100;
-  brake_enabled = true;
-  failsafe_brake = true;
-  motor_1_maximum_speed = USR_MOTOR_1_MAXIMUM_SPEED;
-  motor_2_maximum_speed = USR_MOTOR_2_MAXIMUM_SPEED;
+  impulse.timer = 0;
+  impulse.last_timer = 0;
+  impulse.last_packet = 0;
+  impulse.last_heartbeat = 0;
+
+
+  m1.brake_enabled = 0;
+  m1.failsafe_brake = 0;
+  m1.active = 0;
+  m1.brake_timeout = 255;
+  m1.payload = 0;
+  m1.curve_exponent = 1;
+  m1.maximum_speed = 255;
+  m1.last_active = 0;
+
+  m2.brake_enabled = 0;
+  m2.failsafe_brake = 0;
+  m2.active = 0;
+  m2.brake_timeout = 255;
+  m2.payload = 0;
+  m2.curve_exponent = 1;
+  m2.maximum_speed = 255;
+  m2.last_active = 0;
 
   crc.restart();
 
-  host.sendPacket(IMPULSE_OUTBOUND_INFO, GLOBAL_INFO_DEVICE_READY);
+  host.sendPacket(IMPULSE_OUTBOUND_READY);
 }
 
 void loop() {
-  timer = millis();
+  impulse.timer = millis();
 
-  m1.curve_exponent = curve_exponent;
-  m2.curve_exponent = curve_exponent;
-
-  m1.maximum_speed = motor_1_maximum_speed;
-  m2.maximum_speed = motor_2_maximum_speed;
-
-
-
-  while (Serial.available()) {
+  if (Serial.available()) {
     if (host.receiveAndAssign(&d, &packet_code)) {
-      last_packet = timer;
+
+      Serial.println("--");
+      Serial.println("Command: " + String(d.command));
+      Serial.println("Data 1: " + String(d.data1));
+      Serial.println("Data 2: " + String(d.data2));
+      Serial.println("CRC: " + String(d.crc));
+      Serial.println("-");
+      Serial.println("Sent by: " + String(host.ConnectionInfo.their_address));
+
+      impulse.last_packet = impulse.timer;
       //if this was a really complicated or nested switch, i'd use a LUT, but this is just one long-ish thing
       switch (d.command) {
         case IMPULSE_COMMAND_SET_CURVE:
-          curve_exponent = d.payload;
+          m1.curve_exponent = d.data1;
+          m2.curve_exponent = d.data2;
           break;
 
         case IMPULSE_COMMAND_SET_BRAKE:
-          brake_enabled = d.payload;
+          m1.brake_enabled = d.data1;
+          m2.brake_enabled = d.data2;
           break;
 
         case IMPULSE_COMMAND_SET_FAIL_BRAKE:
-          failsafe_brake = d.payload;
+          m1.failsafe_brake = d.data1;
+          m2.failsafe_brake = d.data2;
           break;
 
         case IMPULSE_COMMAND_SET_BRAKE_TIMEOUT:
-          brake_timeout = d.payload;
+          m1.brake_timeout = d.data1;
+          m2.brake_timeout = d.data2;
           break;
 
-        case IMPULSE_COMMAND_SET_CHANNEL_1_MAXIMUM_SPEED:
-          motor_1_maximum_speed = d.payload;
-          break;
-
-        case IMPULSE_COMMAND_SET_CHANNEL_2_MAXIMUM_SPEED:
-          motor_2_maximum_speed = d.payload;
+        case IMPULSE_COMMAND_SET_MAXIMUM_SPEEDS:
+          m1.maximum_speed = d.data1;
+          m1.maximum_speed = d.data2;
           break;
 
         case IMPULSE_COMMAND_CHANNEL_1_FORWARDS:
-          m1.payload = d.payload;
+          m1.payload = d.data1;
           analogWrite(PIN_CHANNEL_1_A, calculatePWM(m1));
+          Serial.println(calculatePWM(m1));
           digitalWrite(PIN_CHANNEL_1_B, 0);
 
-          motor_1_active = true;
-          last_motor_1_active = timer;
+          m1.active = true;
+          m1.last_active = impulse.timer;
           break;
 
         case IMPULSE_COMMAND_CHANNEL_1_BACKWARDS:
-          m1.payload = d.payload;
+          m1.payload = d.data1;
           digitalWrite(PIN_CHANNEL_1_A, 0);
           analogWrite(PIN_CHANNEL_1_B, calculatePWM(m1));
 
-          motor_1_active = true;
-          last_motor_1_active = timer;
+          m1.active = true;
+          m1.last_active = impulse.timer;
           break;
 
         case IMPULSE_COMMAND_CHANNEL_2_FORWARDS:
-          m2.payload = d.payload;
+          m2.payload = d.data1;
           analogWrite(PIN_CHANNEL_2_A, calculatePWM(m2));
           digitalWrite(PIN_CHANNEL_2_B, 0);
 
-          motor_2_active = true;
-          last_motor_2_active = timer;
+          m2.active = true;
+          m2.last_active = impulse.timer;
           break;
 
         case IMPULSE_COMMAND_CHANNEL_2_BACKWARDS:
-          m2.payload = d.payload;
+          m2.payload = d.data1;
           digitalWrite(PIN_CHANNEL_2_A, 0);
           analogWrite(PIN_CHANNEL_2_B, calculatePWM(m2));
-
-          motor_2_active = true;
-          last_motor_2_active = timer;
+          Serial.println(calculatePWM(m1));
+          m2.active = true;
+          m2.last_active = impulse.timer;
           break;
 
         case IMPULSE_COMMAND_CHANNEL_1_STOP:
-          if (brake_enabled && (timer - last_motor_1_active > brake_timeout)) {
+          if (m1.brake_enabled && (impulse.timer - m1.last_active > m1.brake_timeout)) {
             digitalWrite(PIN_CHANNEL_1_A, 1);
             digitalWrite(PIN_CHANNEL_1_B, 1);
           } else {
@@ -147,7 +144,7 @@ void loop() {
           break;
 
         case IMPULSE_COMMAND_CHANNEL_2_STOP:
-          if (brake_enabled && (timer - last_motor_2_active > brake_timeout)) {
+          if (m2.brake_enabled && (impulse.timer - m2.last_active > m2.brake_timeout)) {
             digitalWrite(PIN_CHANNEL_2_A, 1);
             digitalWrite(PIN_CHANNEL_2_B, 1);
           } else {
@@ -157,42 +154,54 @@ void loop() {
           break;
 
         case IMPULSE_COMMAND_STOP_ALL:
-          if (brake_enabled) {
-            digitalWrite(PIN_CHANNEL_1_A, 1);
-            digitalWrite(PIN_CHANNEL_1_B, 1);
-            digitalWrite(PIN_CHANNEL_2_A, 1);
-            digitalWrite(PIN_CHANNEL_2_B, 1);
-          } else {
-            digitalWrite(PIN_CHANNEL_1_A, 0);
-            digitalWrite(PIN_CHANNEL_1_B, 0);
-            digitalWrite(PIN_CHANNEL_2_A, 0);
-            digitalWrite(PIN_CHANNEL_2_B, 0);
-          }
+          digitalWrite(PIN_CHANNEL_1_A, m1.brake_enabled);
+          digitalWrite(PIN_CHANNEL_1_B, m1.brake_enabled);
+          digitalWrite(PIN_CHANNEL_2_A, m2.brake_enabled);
+          digitalWrite(PIN_CHANNEL_2_B, m2.brake_enabled);
           break;
 
         case IMPULSE_COMMAND_RESET:
-          timer = 0;
-          last_timer = 0;
-          curve_exponent = 0;
-          brake_enabled = true;
-          brake_timeout = 100;
-          failsafe_brake = true;
-          motor_1_maximum_speed = USR_MOTOR_1_MAXIMUM_SPEED;
-          motor_2_maximum_speed = USR_MOTOR_2_MAXIMUM_SPEED;
+          impulse.timer = 0;
+          impulse.last_timer = 0;
+          impulse.last_packet = 0;
+          impulse.last_heartbeat = 0;
+
+
+          m1.brake_enabled = 0;
+          m1.failsafe_brake = 0;
+          m1.active = 0;
+          m1.brake_timeout = 255;
+          m1.payload = 0;
+          m1.curve_exponent = 1;
+          m1.maximum_speed = 255;
+          m1.last_active = 0;
+
+          m2.brake_enabled = 0;
+          m2.failsafe_brake = 0;
+          m2.active = 0;
+          m2.brake_timeout = 255;
+          m2.payload = 0;
+          m2.curve_exponent = 1;
+          m2.maximum_speed = 255;
+          m2.last_active = 0;
+          break;
       }
     }
+    Serial.println("Packet checker reports: " + String(packet_code));
     if (packet_code != 0) {
       host.sendPacket(IMPULSE_OUTBOUND_ERROR, packet_code);
     }
 
-    if(timer - last_heartbeat > 100){
-      host.sendPacket(IMPULSE_OUTBOUND_INFO, GLOBAL_INFO_HEARTBEAT);
+    if (impulse.timer - impulse.last_heartbeat > 100) {
+      host.sendPacket(IMPULSE_OUTBOUND_HEARTBEAT);
     }
   }
-  if (timer - last_packet > USR_SERIAL_SAFETY_TIMEOUT) {
-    digitalWrite(PIN_CHANNEL_1_A, brake_enabled);
-    digitalWrite(PIN_CHANNEL_1_B, brake_enabled);
-    digitalWrite(PIN_CHANNEL_2_A, brake_enabled);
-    digitalWrite(PIN_CHANNEL_2_B, brake_enabled);
+  
+  if (impulse.timer - impulse.last_packet > USR_SERIAL_SAFETY_TIMEOUT) {
+    digitalWrite(PIN_CHANNEL_1_A, m1.brake_enabled);
+    digitalWrite(PIN_CHANNEL_1_B, m1.brake_enabled);
+    digitalWrite(PIN_CHANNEL_2_A, m2.brake_enabled);
+    digitalWrite(PIN_CHANNEL_2_B, m2.brake_enabled);
   }
+  
 }
